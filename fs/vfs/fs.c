@@ -56,6 +56,28 @@
 
 static struct kmem_cache *bch2_inode_cache;
 
+/*
+ * Largest page cache folio, as an order, that the VFS may use for a bcachefs
+ * file. The default (31, above any MAX_PAGECACHE_ORDER) leaves it to the
+ * kernel, PMD size on x86.
+ *
+ * Large folio allocations past the minimum order don't direct reclaim, but
+ * they still wake kswapd when they fail. On a host whose memory is fragmented
+ * (unmovable pages spread over most pageblocks), order-9 folio allocations for
+ * buffered writes fail nearly every time, and each failure sends kswapd
+ * evicting page cache to make room for a block that compaction then cannot
+ * assemble, while the allocation falls back to a small folio anyway. Capping
+ * the order (4 = 64k is still well amortized) keeps those allocations within
+ * what the buddy allocator has free.
+ *
+ * Applied when an inode is set up: inodes already in the inode cache keep
+ * their range until they are evicted. Never below the filesystem block size.
+ */
+static unsigned bch2_pagecache_max_folio_order = 31;
+module_param_named(pagecache_max_folio_order, bch2_pagecache_max_folio_order, uint, 0644);
+MODULE_PARM_DESC(pagecache_max_folio_order,
+		 "Largest page cache folio order for new inodes (default: the kernel maximum)");
+
 static void bch2_vfs_inode_init(struct btree_trans *, subvol_inum,
 				struct bch_inode_info *,
 				struct bch_inode_unpacked *,
@@ -2425,8 +2447,10 @@ static void bch2_vfs_inode_init(struct btree_trans *trans,
 		break;
 	}
 
-	mapping_set_folio_min_order(inode->v.i_mapping,
-				    get_order(trans->c->opts.block_size));
+	/* mapping_set_folio_order_range() clamps to MAX_PAGECACHE_ORDER and to min */
+	mapping_set_folio_order_range(inode->v.i_mapping,
+				      get_order(trans->c->opts.block_size),
+				      READ_ONCE(bch2_pagecache_max_folio_order));
 }
 
 static void bch2_free_inode(struct inode *vinode)
