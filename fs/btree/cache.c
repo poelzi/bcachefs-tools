@@ -108,7 +108,13 @@
 
 bool bch2_mm_avoid_compaction = true;
 module_param_named(mm_avoid_compaction, bch2_mm_avoid_compaction, bool, 0644);
-MODULE_PARM_DESC(force_read_device, "");
+MODULE_PARM_DESC(mm_avoid_compaction,
+		 "Btree node buffers: never compact for a high order page (vmalloc instead)");
+
+static bool bch2_btree_node_alloc_if_free;
+module_param_named(btree_node_alloc_if_free, bch2_btree_node_alloc_if_free, bool, 0644);
+MODULE_PARM_DESC(btree_node_alloc_if_free,
+		 "With mm_avoid_compaction: use a high order page for btree node buffers when one is free, without reclaim or waking kswapd, before falling back to vmalloc");
 
 const char * const bch2_btree_node_flags[] = {
 	"typebit",
@@ -230,10 +236,24 @@ static int __btree_node_data_alloc(struct bch_fs *c, struct btree_node_bufs *b,
 			 * So we have to do that ourselves: only try for a high order
 			 * page allocation if we're GFP_NOWAIT, otherwise straight to
 			 * vmalloc.
+			 *
+			 * With btree_node_alloc_if_free, first take a high order page
+			 * if one is free right now, with both reclaim bits cleared.
+			 * Clearing __GFP_KSWAPD_RECLAIM matters as much as clearing
+			 * __GFP_DIRECT_RECLAIM: a failed high order attempt that may
+			 * wake kswapd makes kswapd reclaim until an order-N block is
+			 * free, i.e. evict page cache while plenty of order-0 memory
+			 * is free, and with a fragmented zone that never ends.
 			 */
-			b->data = gfp & __GFP_RECLAIM
-				? __vmalloc(bytes, gfp)
-				: kmalloc(bytes, gfp);
+			if (READ_ONCE(bch2_btree_node_alloc_if_free)) {
+				b->data = kmalloc(bytes, (gfp & ~__GFP_RECLAIM) | __GFP_NOWARN);
+				if (!b->data && (gfp & __GFP_RECLAIM))
+					b->data = __vmalloc(bytes, gfp);
+			} else {
+				b->data = gfp & __GFP_RECLAIM
+					? __vmalloc(bytes, gfp)
+					: kmalloc(bytes, gfp);
+			}
 		}
 		/*
 		 * mm is cursed: vmalloc can fail for no sane reason, even on 64
