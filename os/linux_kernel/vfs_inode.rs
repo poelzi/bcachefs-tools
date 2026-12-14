@@ -413,6 +413,14 @@ impl<S, St> VfsInode<S, St> {
         unsafe { c::mapping_set_folio_min_order((*self.as_ptr()).i_mapping, order) }
     }
 
+    /// Its page cache's folios at least @bytes and at most order @max_order:
+    /// mapping_set_folio_order_range(), which clamps @max_order to
+    /// MAX_PAGECACHE_ORDER and to the minimum.
+    pub fn set_folio_size_range(&mut self, bytes: usize, max_order: u32) {
+        let order = bytes.div_ceil(crate::os::kernel::PAGE_SIZE).next_power_of_two().trailing_zeros();
+        unsafe { c::mapping_set_folio_order_range((*self.as_ptr()).i_mapping, order, max_order) }
+    }
+
     /// The i_rwsems of @a and @b, in the VFS's order, held for write until the
     /// guard's dropped: lock_two_nondirectories().
     pub fn lock_two_nondirectories<'a>(a: &'a Self, b: &'a Self) -> TwoNondirsLocked<'a, S, St> {

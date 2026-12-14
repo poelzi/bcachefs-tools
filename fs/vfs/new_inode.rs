@@ -28,6 +28,28 @@ use crate::os::vfs_inode::New;
 
 pub(crate) static INODE_CACHE: KmemCache<InodeInfo<New>> = KmemCache::new();
 
+/*
+ * Largest page cache folio, as an order, that the VFS may use for a bcachefs
+ * file. The default (31, above any MAX_PAGECACHE_ORDER) leaves it to the
+ * kernel, PMD size on x86.
+ *
+ * Large folio allocations past the minimum order don't direct reclaim, but
+ * they still wake kswapd when they fail. On a host whose memory is fragmented
+ * (unmovable pages spread over most pageblocks), order-9 folio allocations for
+ * buffered writes fail nearly every time, and each failure sends kswapd
+ * evicting page cache to make room for a block that compaction then cannot
+ * assemble, while the allocation falls back to a small folio anyway. Capping
+ * the order (4 = 64k is still well amortized) keeps those allocations within
+ * what the buddy allocator has free.
+ *
+ * Applied when an inode is set up: inodes already in the inode cache keep
+ * their range until they are evicted. Never below the filesystem block size.
+ */
+crate::module_param! {
+    static pagecache_max_folio_order: u32 = 31;
+    perm = 0o644, desc = "Largest page cache folio order for new inodes (default: the kernel maximum)";
+}
+
 pub type NewInode = crate::os::vfs_inode::NewInode<InodeInfo>;
 
 #[cstruct_macros::incoherent]
@@ -90,7 +112,7 @@ impl NewInode {
                 self.v.set_ops(&super::inode_ops::SPECIAL_INODE_OPS);
             }
         }
-        self.v.set_folio_min_size(block_bytes as usize);
+        self.v.set_folio_size_range(block_bytes as usize, pagecache_max_folio_order.get());
     }
 }
 

@@ -230,7 +230,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "inode_state_read", "__iget", "inode_fake_hash", "inode_wake_up_bit",
     "inode_sb_list_add", "inode_bit_waitqueue",
     // vfs/vfs_inode.rs, a new inode's: a static inline, and the exports
-    "mapping_set_folio_min_order", "inode_init_once", "inode_init_always_gfp", "make_bad_inode",
+    "mapping_set_folio_min_order", "mapping_set_folio_order_range", "inode_init_once", "inode_init_always_gfp", "make_bad_inode",
     "init_special_inode", "inode_nohighmem", "igrab", "write_inode_now",
     // btree/cache.rs's node buffers
     "mm_account_reclaimed_pages",
