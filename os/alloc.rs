@@ -99,4 +99,8 @@ pub mod flags {
     /// Never fails: waits for memory as long as it takes - so never where
     /// reclaim can't run.
     pub const NOFAIL:      Flags = Flags(1 << 10);
+    /// Takes only what's free right now: no direct reclaim, and doesn't wake
+    /// background reclaim when it fails - a failed high order attempt that may
+    /// wake kswapd makes it reclaim until a block that order is free.
+    pub const NOKSWAPD:    Flags = Flags(1 << 11);
 }

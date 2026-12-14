@@ -13,7 +13,7 @@ use crate::fs::Fs;
 use crate::locking::{six::SixLockInitFlags, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
 use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Allocator, Box, Flags, Global,
-    IoAligned, KVmalloc, Vmalloc, WithFlags};
+    IoAligned, Kmalloc, KVmalloc, Vmalloc, WithFlags};
 use crate::util::maybe_rcu_alloc::{ByAddr, RcuFreeing};
 use crate::util::mempool::Mempool;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
@@ -115,11 +115,17 @@ unsafe impl MapBuf for Bounce<'_> {
 
 crate::module_param! {
     static mm_avoid_compaction: bool = true;
-    perm = 0o644, desc = "";
+    perm = 0o644, desc = "Btree node buffers: never compact for a high order page (vmalloc instead)";
+}
+
+crate::module_param! {
+    static btree_node_alloc_if_free: bool = false;
+    perm = 0o644, desc = "With mm_avoid_compaction: use a high order page for btree node buffers when one is free, without reclaim or waking kswapd, before falling back to vmalloc";
 }
 
 #[derive(Clone, Copy)]
 enum Mem {
+    Kmalloc,
     Vmalloc,
     Kvmalloc,
 }
@@ -129,6 +135,7 @@ fn alloc_raw<T: ?Sized>(mem: Mem, layout: Result<Layout, AllocError>, gfp: Flags
     let Ok(layout) = layout else { return core::ptr::null_mut() };
     let tag = AllocTag::of::<T>();
     let p = match mem {
+        Mem::Kmalloc  => Kmalloc.allocate_gfp_tagged(layout, gfp, tag),
         Mem::Vmalloc  => Vmalloc.allocate_gfp_tagged(layout, gfp, tag),
         Mem::Kvmalloc => KVmalloc.allocate_gfp_tagged(layout, gfp, tag),
     };
@@ -237,8 +244,22 @@ impl NodeBufs {
                  * So we have to do that ourselves: only try for a high order
                  * page allocation if we're GFP_NOWAIT, otherwise straight to
                  * vmalloc.
+                 *
+                 * With btree_node_alloc_if_free, first take a high order page
+                 * if one is free right now: NOKSWAPD clears both reclaim bits.
+                 * Clearing kswapd's matters as much as direct reclaim's: a
+                 * failed high order attempt that may wake kswapd makes kswapd
+                 * reclaim until an order-N block is free, i.e. evict page
+                 * cache while plenty of order-0 memory is free, and with a
+                 * fragmented zone that never ends.
                  */
-                self.data = alloc_raw::<BtreeNodeFirstEntry>(Mem::Vmalloc, layout, gfp);
+                if btree_node_alloc_if_free.get() {
+                    self.data = alloc_raw::<BtreeNodeFirstEntry>(
+                        Mem::Kmalloc, layout, gfp | flags::NOWARN | flags::NOKSWAPD);
+                }
+                if self.data.is_null() {
+                    self.data = alloc_raw::<BtreeNodeFirstEntry>(Mem::Vmalloc, layout, gfp);
+                }
             }
             /*
              * mm is cursed: vmalloc can fail for no sane reason, even on 64

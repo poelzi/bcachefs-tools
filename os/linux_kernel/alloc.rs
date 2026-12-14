@@ -63,6 +63,9 @@ impl Flags {
             }
             i += 1;
         }
+        if self.contains(flags::NOKSWAPD) {
+            gfp &= !(c::__GFP_KSWAPD_RECLAIM | GFP_DIRECT);
+        }
         gfp
     }
 }
